@@ -1,0 +1,258 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{setspace}
+\geometry{a4paper, margin=2cm}
+\onehalfspacing
+\renewcommand{\contentsname}{Sumário}
+\renewcommand{\abstractname}{Resumo}
+\renewcommand{\refname}{Referências}
+
+\begin{document}
+\begin{titlepage}
+\centering
+{\large Universidade Federal de São João del-Rei -- UFSJ}\\
+{\large Departamento de Ciência da Computação -- DCOMP}\\
+{\large Computação Paralela}\\
+\vspace*{5cm}
+{\Large\textbf{\MakeUppercase{Simulação de N corpos com MPI e OpenMP}}}\\[2cm]
+Lívia Maia Claudio\\
+Samuel de Souza Carvalho Almeida\\
+\vfill
+{\normalsize Professor: Rafael Sachetto Oliveira}\\[1cm]
+{\large São João del-Rei -- MG}\\
+{\large 2026}
+\end{titlepage}
+
+\pagenumbering{roman}
+\tableofcontents
+\newpage
+\begin{abstract}
+Este trabalho apresenta uma implementação sequencial e uma implementação
+híbrida, com MPI e OpenMP, para a simulação gravitacional de $N$ corpos em
+duas dimensões. Na versão híbrida, os processos recebem blocos contíguos de
+corpos, e a comunicação coletiva \texttt{MPI\_Allgatherv} distribui o estado
+completo do sistema a cada passo. O cálculo das forças em cada bloco é
+dividido entre encadeamentos OpenMP. Foram avaliadas três cargas, com 32,
+128 e 512 corpos, em três repetições por configuração. Na carga de 512
+corpos, a configuração de quatro processos MPI e um encadeamento OpenMP por
+processo apresentou tempo médio de 0,100282 s, frente a 0,257012 s na versão
+sequencial, correspondendo a uma aceleração de 2,563.
+\end{abstract}
+\newpage
+\pagenumbering{arabic}
+
+\section{Introdução}
+
+O problema dos $N$ corpos consiste em determinar a evolução das posições e
+velocidades de um conjunto de partículas submetidas à interação gravitacional.
+Para um corpo $i$, a força resultante é dada por
+\[
+\mathbf F_i =
+\sum_{\substack{j=0\\j\ne i}}^{N-1}
+Gm_i m_j \frac{\mathbf r_j-\mathbf r_i}{r_{ij}^{3}},
+\qquad
+r_{ij}=\left\|\mathbf r_j-\mathbf r_i\right\|.
+\]
+A aceleração é obtida pela segunda lei de Newton, $\mathbf a_i=\mathbf F_i/m_i$.
+Em cada passo de tempo, a implementação atualiza primeiro a velocidade e,
+em seguida, a posição:
+\[
+\mathbf v_i^{\,t+1}=\mathbf v_i^t+\mathbf a_i\,dt,\qquad
+\mathbf r_i^{\,t+1}=\mathbf r_i^t+\mathbf v_i^{\,t+1}dt.
+\]
+
+A entrada, conforme o formato especificado para o trabalho \cite{enunciado},
+contém o número de corpos $N$, o número de passos
+$N_{\mathrm{steps}}$, o intervalo de tempo $dt$ e uma linha por corpo, no
+formato \texttt{massa pos\_x pos\_y vel\_x vel\_y}. A saída preserva esse
+formato. Como o enunciado não especifica o valor da constante gravitacional,
+foi adotado $G=1$. Pares de corpos com posições coincidentes não contribuem
+para a força, evitando a divisão por zero.
+
+\section{Metodologia}
+
+\subsection{Ambiente de execução}
+
+As medições foram realizadas em um computador Lenovo IdeaPad Gaming 3 15IHU6,
+identificação de produto 82MG. O equipamento possui processador Intel Core
+i5-11300H de 11ª geração, frequência nominal de 3,10 GHz, quatro núcleos
+físicos e oito processadores lógicos, além de cache L3 de 8 MiB. O sistema
+reportou 11,5 GiB de memória RAM. O ambiente de software consiste em Ubuntu
+24.04.4 LTS, núcleo Linux 6.17.0-35-generic, arquitetura x86\_64, GCC 13.3.0
+e Open MPI 4.1.6. Os programas foram compilados com a opção \texttt{-O2};
+para a versão híbrida também foi habilitado OpenMP.
+
+Na versão sequencial, o intervalo medido compreende os passos da simulação.
+Na versão híbrida, a medição inclui a comunicação coletiva e o cálculo de
+cada passo; a leitura da entrada, a inicialização dos processos e a gravação
+da saída não pertencem a esse intervalo. As medições foram coletadas em
+1º de dezembro de 2026. Os registros individuais estão nos arquivos
+\texttt{resultados/sequencial/execucoes.csv} e
+\texttt{resultados/hibrido/execucoes.csv}.
+
+\subsection{Versão sequencial}
+
+Em cada passo, a versão sequencial percorre os corpos para calcular as forças
+e atualizar as velocidades. Um segundo percurso atualiza as posições. O
+cálculo das interações entre pares tem custo $O(N^2)$ por passo, enquanto a
+atualização das posições tem custo $O(N)$. Para $N_{\mathrm{steps}}$ passos,
+os custos correspondentes são $O(N_{\mathrm{steps}}N^2)$ e
+$O(N_{\mathrm{steps}}N)$.
+
+Foi utilizado o perfilador \texttt{gprof} em uma execução com 512 corpos e
+20 passos. O perfil atribuiu 100\% das amostras à função \texttt{main}; como
+os laços da simulação estão nessa função, essa medição não separa o tempo do
+cálculo das forças do tempo das demais operações. A identificação do cálculo
+das interações como custo assintoticamente dominante decorre, portanto, da
+análise da complexidade do algoritmo.
+
+\section{Paralelização}
+
+O cálculo das forças para cada corpo pode ser realizado independentemente,
+desde que todos os processos tenham acesso às posições e massas do sistema.
+Na decomposição adotada, MPI distribui os índices dos corpos entre os
+processos, enquanto OpenMP divide o intervalo local entre encadeamentos.
+Ao final de cada passo, uma operação coletiva atualiza a cópia completa do
+estado disponível em cada processo.
+
+\subsection{Distribuição dos corpos}
+
+Sejam $P$ o número de processos MPI e $N$ o número de corpos. Defina
+$I_r=1$ se $r<N\bmod P$ e $I_r=0$ nos demais casos. O processo de índice
+$r$, com $0\leq r<P$, recebe
+\[
+\text{count}_r=
+\left\lfloor\frac{N}{P}\right\rfloor+
+I_r,
+\qquad
+\text{start}_r=\sum_{q<r}\text{count}_q.
+\]
+Os blocos são contíguos, disjuntos e seus tamanhos diferem em, no máximo,
+um corpo. A implementação exige $P\leq N$. Dentro de cada processo, o número
+de encadeamentos é limitado ao tamanho do bloco local; a diretiva
+\texttt{schedule(static)} distribui as iterações entre esses encadeamentos
+\cite{openmp}.
+Desse modo, nenhum processo recebe um bloco vazio e não são iniciados
+encadeamentos para intervalos sem corpos.
+
+\subsection{Comunicação}
+
+Em cada passo, \texttt{MPI\_Allgatherv} reúne os blocos locais e disponibiliza
+os $N$ corpos a todos os processos. O uso de contagens e deslocamentos permite
+que os blocos tenham tamanhos diferentes quando $N$ não é divisível por $P$.
+Essa operação coletiva pertence ao padrão MPI \cite{mpi}.
+Após a coleta, cada processo calcula as forças e atualiza as velocidades dos
+corpos que lhe foram atribuídos; em seguida, atualiza suas posições. A coleta
+é repetida no passo seguinte para distribuir o novo estado. O processo de
+índice zero participa do cálculo e, ao término da simulação, imprime o estado
+final.
+
+\subsection{Etapas de execução}
+
+Na inicialização, o processo de índice zero lê a entrada e distribui os
+metadados e o estado inicial com \texttt{MPI\_Bcast}. Cada processo mantém
+dois vetores alinhados para armazenar o estado corrente e o estado reunido.
+Durante a simulação, esses vetores alternam suas funções após o cálculo local
+de cada passo. A última coleta global ocorre depois do ciclo temporal e
+precede a emissão da saída pelo processo de índice zero.
+
+O cálculo local por processo é da ordem de
+$O(N_{\mathrm{steps}}N^2/P)$. A cada passo, entretanto, todos os processos
+participam da comunicação coletiva e recebem o estado de $N$ corpos. Assim,
+para cargas pequenas, a comunicação e a sincronização podem representar uma
+parcela significativa do tempo total.
+
+\subsection{Compartilhamento falso}
+
+A estrutura que representa um corpo ocupa 64 bytes, correspondentes a uma
+linha de cache, e os vetores são alocados com alinhamento de 64 bytes. Cada
+encadeamento escreve apenas os corpos do seu intervalo; corpos distintos
+ocupam linhas de cache distintas. Essa organização evita que encadeamentos
+modifiquem simultaneamente a mesma linha de cache durante a atualização dos
+corpos.
+
+\section{Avaliação dos resultados}
+
+Foram utilizadas três entradas: 32 corpos e 300 passos, 128 corpos e 500
+passos, e 512 corpos e 100 passos. Em todas as entradas, $dt=0{,}001$.
+Cada configuração foi executada três vezes. A versão híbrida foi avaliada
+com 1, 2 e 4 processos MPI e com 1, 2 e 4 encadeamentos OpenMP por processo.
+Os tempos apresentados na Tabela~\ref{tab:resultados} correspondem à média
+e ao desvio-padrão amostral das três execuções. A aceleração foi calculada
+pela razão entre o tempo sequencial médio e o tempo híbrido médio da mesma
+entrada.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{Tempos médios, desvios-padrão e aceleração para configurações selecionadas.}
+\label{tab:resultados}
+\begin{tabular}{r l r r r r}
+\toprule
+$N$ & Versão & Processos & Encadeamentos/processo & Tempo médio $\pm$ DP (s) & Aceleração \\
+\midrule
+32  & Sequencial & 1 & 1 & $0{,}003516 \pm 0{,}000983$ & 1{,}000 \\
+32  & Híbrida    & 2 & 1 & $0{,}002795 \pm 0{,}000589$ & 1{,}258 \\
+128 & Sequencial & 1 & 1 & $0{,}066776 \pm 0{,}001750$ & 1{,}000 \\
+128 & Híbrida    & 4 & 1 & $0{,}036656 \pm 0{,}002950$ & 1{,}822 \\
+512 & Sequencial & 1 & 1 & $0{,}257012 \pm 0{,}030329$ & 1{,}000 \\
+512 & Híbrida    & 2 & 2 & $0{,}130446 \pm 0{,}052957$ & 1{,}970 \\
+512 & Híbrida    & 4 & 1 & $0{,}100282 \pm 0{,}004310$ & 2{,}563 \\
+512 & Híbrida    & 4 & 2 & $0{,}375073 \pm 0{,}027973$ & 0{,}685 \\
+512 & Híbrida    & 4 & 4 & $5{,}622350 \pm 0{,}580217$ & 0{,}046 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Para 32 corpos, a configuração híbrida selecionada reduziu o tempo médio de
+0,003516 s para 0,002795 s. Para 128 corpos, quatro processos MPI e um
+encadeamento por processo reduziram o tempo médio de 0,066776 s para
+0,036656 s. O menor tempo médio observado na carga de 512 corpos foi
+0,100282 s, obtido com quatro processos MPI e um encadeamento por processo,
+contra 0,257012 s na versão sequencial.
+
+O aumento do número de participantes não produziu redução uniforme do tempo.
+Na carga de 512 corpos, a configuração com quatro processos e dois
+encadeamentos por processo apresentou média de 0,375073 s. Com quatro
+processos e quatro encadeamentos por processo, a média foi de 5,622350 s.
+Essa configuração executa 16 encadeamentos OpenMP em um sistema com oito
+processadores lógicos. Os resultados indicam que a decomposição híbrida é
+mais eficiente quando o trabalho por participante compensa os custos de
+comunicação e sincronização; os desvios observados também mostram variação
+entre repetições, sobretudo nas configurações com tempos maiores.
+
+\section{Conclusão}
+
+Foi implementada uma simulação sequencial e uma versão híbrida com MPI e
+OpenMP. A divisão contígua dos corpos distribui blocos cujo tamanho difere
+em, no máximo, uma unidade. A comunicação \texttt{MPI\_Allgatherv} fornece a
+cada processo o estado completo necessário ao cálculo das forças, e
+\texttt{schedule(static)} distribui o trabalho local entre os encadeamentos.
+O alinhamento dos corpos em linhas de cache evita o compartilhamento falso
+nas escritas realizadas por encadeamentos distintos.
+
+Na máquina utilizada, quatro processos MPI com um encadeamento OpenMP por
+processo apresentaram o melhor resultado medido para a entrada de 512 corpos:
+0,100282 s, correspondendo a uma aceleração de 2,563 em relação à versão
+sequencial. As demais configurações mostram que a comunicação e o número de
+encadeamentos influenciam o tempo total; portanto, o aumento do paralelismo,
+isoladamente, não assegura redução do tempo de execução.
+
+\begin{thebibliography}{9}
+\bibitem{enunciado}
+Oliveira, R. S. Trabalho prático 3 -- N-corpos. Computação Paralela,
+2026/2.
+\bibitem{mpi}
+Message Passing Interface Forum. \emph{MPI: A Message-Passing Interface
+Standard, Version 4.1}, 2023.
+\bibitem{openmp}
+OpenMP Architecture Review Board. \emph{OpenMP Application Programming
+Interface, Version 5.2}, 2022.
+\end{thebibliography}
+\end{document}
